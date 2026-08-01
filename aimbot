@@ -1,0 +1,257 @@
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Variables
+local aimlockEnabled = false
+local fovSize = 350 -- ขนาดวงเส้นรอบวงใหญ่พิเศษ
+local currentTarget = nil
+local lockStartTime = 0
+local lockDuration = 5 -- ล็อกเป้าหมายเดิมค้างไว้ 5 วินาที
+
+-- สร้างหน้าต่างลอย (Floating UI)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FloatingAimlockGui"
+ScreenGui.Parent = CoreGui
+ScreenGui.ResetOnSpawn = false
+
+-- สร้างกรอบหน้าต่าง
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 220, 0, 160)
+MainFrame.Position = UDim2.new(0.1, 0, 0.2, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.Parent = ScreenGui
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 8)
+UICorner.Parent = MainFrame
+
+-- หัวข้อหน้าต่าง
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 40)
+Title.BackgroundTransparency = 1
+Title.Text = "🎯 AimLock (Head/No Team)"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextSize = 16
+Title.Font = Enum.Font.GothamBold
+Title.Parent = MainFrame
+
+-- ปุ่มเปิด-ปิด Aimlock
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Size = UDim2.new(0.9, 0, 0, 40)
+ToggleButton.Position = UDim2.new(0.05, 0, 0.35, 0)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+ToggleButton.Text = "AimLock: OFF"
+ToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleButton.TextSize = 14
+ToggleButton.Font = Enum.Font.GothamBold
+ToggleButton.Parent = MainFrame
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 6)
+ToggleCorner.Parent = ToggleButton
+
+-- ปุ่มปิดเมนูทั้งหมด
+local CloseButton = Instance.new("TextButton")
+CloseButton.Size = UDim2.new(0.9, 0, 0, 35)
+CloseButton.Position = UDim2.new(0.05, 0, 0.68, 0)
+CloseButton.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+CloseButton.Text = "Close Menu"
+CloseButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseButton.TextSize = 14
+CloseButton.Font = Enum.Font.Gotham
+CloseButton.Parent = MainFrame
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 6)
+CloseCorner.Parent = CloseButton
+
+-- สร้างเส้นรอบวง (Ring) สีฟ้าตรงกลางจอขนาดใหญ่
+local Drawing = Drawing
+local fovCircle = nil
+if Drawing then
+   fovCircle = Drawing.new("Circle")
+   fovCircle.Visible = false
+   fovCircle.Radius = fovSize
+   fovCircle.Color = Color3.fromRGB(0, 150, 255) -- สีฟ้า
+   fovCircle.Thickness = 2
+   fovCircle.Filled = false
+   fovCircle.Transparency = 0.9
+end
+
+-- ตัวแปรเก็บเอฟเฟกต์ Highlight และ Name Tag
+local activeHighlight = nil
+local activeBillboard = nil
+
+local function clearTargetEffect()
+   if activeHighlight then
+      activeHighlight:Destroy()
+      activeHighlight = nil
+   end
+   if activeBillboard then
+      activeBillboard:Destroy()
+      activeBillboard = nil
+   end
+end
+
+local function applyTargetEffect(character, playerName)
+   if not activeHighlight and character then
+      activeHighlight = Instance.new("Highlight")
+      activeHighlight.Name = "AimTargetHighlight"
+      activeHighlight.FillColor = Color3.fromRGB(255, 0, 0)
+      activeHighlight.FillTransparency = 0.4
+      activeHighlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+      activeHighlight.Parent = character
+   end
+
+   if not activeBillboard and character and character:FindFirstChild("Head") then
+      activeBillboard = Instance.new("BillboardGui")
+      activeBillboard.Name = "AimTargetNameTag"
+      activeBillboard.Size = UDim2.new(0, 200, 0, 50)
+      activeBillboard.StudsOffset = Vector3.new(0, 2.5, 0)
+      activeBillboard.AlwaysOnTop = true
+      activeBillboard.Parent = character.Head
+
+      local textLabel = Instance.new("TextLabel")
+      textLabel.Size = UDim2.new(1, 0, 1, 0)
+      textLabel.BackgroundTransparency = 1
+      textLabel.Text = "🎯 Target (Head): " .. playerName
+      textLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
+      textLabel.TextSize = 16
+      textLabel.Font = Enum.Font.GothamBold
+      textLabel.TextStrokeTransparency = 0
+      textLabel.Parent = activeBillboard
+   end
+end
+
+-- ฟังก์ชันเช็คการมองเห็นผ่าน Raycast (เช็คที่ส่วนหัว)
+local function isVisible(targetHead)
+   local origin = Camera.CFrame.Position
+   local direction = (targetHead.Position - origin)
+   
+   local raycastParams = RaycastParams.new()
+   raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+   
+   local filterList = {LocalPlayer.Character}
+   if LocalPlayer.Character then
+      for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+         if part:IsA("BasePart") then
+            table.insert(filterList, part)
+         end
+      end
+   end
+   raycastParams.FilterDescendantsInstances = filterList
+   
+   local result = workspace:Raycast(origin, direction, raycastParams)
+   if result then
+      local hitPart = result.Instance
+      if hitPart:IsDescendantOf(targetHead.Parent) then
+         return true
+      end
+      return false
+   end
+   return true
+end
+
+-- ฟังก์ชันตรวจสอบทีม (ไม่เอาทีมเดียวกับเรา)
+local function isAllowedTeam(player)
+   if LocalPlayer.Team and player.Team then
+      return LocalPlayer.Team ~= player.Team
+   end
+   return true -- ถ้าเกมไม่มีระบบทีม หรือไม่ได้อยู่ทีม ให้ถือว่าล็อกได้ปกติ
+end
+
+-- ฟังก์ชันหาเป้าหมายโดยเช็คจากตำแหน่งหัวและทีม
+local function getClosestPlayer()
+   local closestPlayer = nil
+   local shortestDistance = fovSize
+   local viewportCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+   for _, p in ipairs(Players:GetPlayers()) do
+      if p ~= LocalPlayer and isAllowedTeam(p) and p.Character and p.Character:FindFirstChild("Head") and p.Character:FindFirstChild("Humanoid") then
+         if p.Character.Humanoid.Health > 0 then
+            local headPart = p.Character.Head
+            local screenPoint, onScreen = Camera:WorldToViewportPoint(headPart.Position)
+
+            if onScreen and isVisible(headPart) then
+               local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - viewportCenter).Magnitude
+
+               if distance < shortestDistance then
+                  shortestDistance = distance
+                  closestPlayer = p
+               end
+            end
+         end
+      end
+   end
+   return closestPlayer
+end
+
+-- ควบคุมปุ่มเปิด-ปิด
+ToggleButton.MouseButton1Click:Connect(function()
+   aimlockEnabled = not aimlockEnabled
+   if aimlockEnabled then
+      ToggleButton.Text = "AimLock: ON"
+      ToggleButton.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+      if fovCircle then fovCircle.Visible = true end
+   else
+      ToggleButton.Text = "AimLock: OFF"
+      ToggleButton.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+      if fovCircle then fovCircle.Visible = false end
+      clearTargetEffect()
+      currentTarget = nil
+   end
+end)
+
+CloseButton.MouseButton1Click:Connect(function()
+   if fovCircle then fovCircle:Remove() end
+   clearTargetEffect()
+   ScreenGui:Destroy()
+end)
+
+-- ลูปการทำงานหลัก
+RunService.RenderStepped:Connect(function()
+   if fovCircle then
+      fovCircle.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+   end
+
+   if aimlockEnabled then
+      local currentTime = tick()
+      
+      local targetValid = false
+      if currentTarget and currentTarget.Character and currentTarget.Character:FindFirstChild("Head") and currentTarget.Character.Humanoid.Health > 0 then
+         if isAllowedTeam(currentTarget) and isVisible(currentTarget.Character.Head) then
+            targetValid = true
+         end
+      end
+
+      if not targetValid or (currentTime - lockStartTime >= lockDuration) then
+         local newTarget = getClosestPlayer()
+         if newTarget then
+            if currentTarget ~= newTarget then
+               clearTargetEffect()
+               currentTarget = newTarget
+               applyTargetEffect(currentTarget.Character, currentTarget.Name)
+            end
+            lockStartTime = currentTime
+         else
+            clearTargetEffect()
+            currentTarget = nil
+         end
+      end
+
+      -- ล็อกหน้าจอตรงไปที่ส่วนหัว (Head) ของเป้าหมายฝ่ายตรงข้ามแบบเรียลไทม์
+      if currentTarget and currentTarget.Character and currentTarget.Character:FindFirstChild("Head") then
+         local targetHead = currentTarget.Character.Head
+         Camera.CFrame = CFrame.new(Camera.CFrame.Position, targetHead.Position)
+      end
+   end
+end)
